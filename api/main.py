@@ -462,7 +462,7 @@ def search(name: str, req: SearchRequest) -> dict[str, list[SearchResultResponse
     summary="Evaluate recall@k",
     description="Compares current index search results against exact brute-force cosine search.",
 )
-def evaluate_recall(name: str, req: RecallRequest) -> dict[str, float]:
+def evaluate_recall(name: str, req: RecallRequest) -> dict[str, Any]:
     db = _get_collection(name)
     if any(len(query) != db.store.dimension for query in req.queries):
         raise HTTPException(status_code=400, detail="all queries must match collection dimension")

@@ -1,0 +1,35 @@
+{
+  "name": "api_docs",
+  "dimension": 4,
+  "ids": [
+    "doc-1",
+    "doc-2",
+    "doc-3"
+  ],
+  "metadata": {
+    "doc-1": {
+      "tenant": "acme",
+      "year": 2026
+    },
+    "doc-2": {
+      "tenant": "globex",
+      "year": 2024
+    },
+    "doc-3": {
+      "tenant": "acme",
+      "year": 2025
+    }
+  },
+  "index_type": "ivf",
+  "index_config": {
+    "hnsw_m": 16,
+    "hnsw_ef_construction": 200,
+    "hnsw_ef_search": 50,
+    "ivf_nlist": 2,
+    "ivf_nprobe": 2,
+    "pq_m": 8,
+    "pq_nbits": 8,
+    "auto_persist": false,
+    "filter_selectivity_threshold": 0.3
+  }
+}
