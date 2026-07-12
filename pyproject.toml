@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dibidb"
+version = "1.0.0"
+description = "A from-scratch vector database with HNSW, IVF, PQ, persistence, and a documented REST API"
+requires-python = ">=3.10"
+authors = [
+    { name = "Arastu Thakur" },
+]
+readme = "README.md"
+license = { text = "No license" }
+dependencies = [
+    "numpy>=1.24.0",
+    "fastapi>=0.109.0",
+    "uvicorn[standard]>=0.27.0",
+    "pydantic>=2.5.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/arastuthakur/dibidb"
+Repository = "https://github.com/arastuthakur/dibidb"
+Issues = "https://github.com/arastuthakur/dibidb/issues"
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0"]
+
+[tool.setuptools.packages.find]
+include = ["dibidb*", "api*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
