@@ -49,7 +49,40 @@ jobs:
         with:
           name: python-distributions
           path: dist/
+      - name: Check for matching files already on PyPI
+        id: pypi_preflight
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import urlopen
+
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          artifacts = sorted(Path("dist").iterdir())
+          expected = {f"dibidb-{version}.tar.gz", f"dibidb-{version}-py3-none-any.whl"}
+          if {artifact.name for artifact in artifacts} != expected:
+              raise SystemExit("Unexpected PyPI artifact filenames")
+          try:
+              with urlopen(f"https://pypi.org/pypi/dibidb/{version}/json", timeout=30) as response:
+                  published = {file["filename"]: file["digests"]["sha256"] for file in json.load(response)["urls"]}
+          except HTTPError as error:
+              if error.code != 404:
+                  raise
+              published = {}
+          for artifact in artifacts:
+              if artifact.name in published:
+                  if hashlib.sha256(artifact.read_bytes()).hexdigest() != published[artifact.name]:
+                      raise SystemExit(f"PyPI already contains different bytes for {artifact.name}")
+                  artifact.unlink()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"needed={str(any(Path('dist').iterdir())).lower()}", file=output)
+          PY
       - uses: pypa/gh-action-pypi-publish@ed0c53931b1dc9bd32cbe73a98c7f6766f8a527e # v1.13.0
+        if: steps.pypi_preflight.outputs.needed == 'true'
 
   publish-npm:
     needs: checks
@@ -79,7 +112,10 @@ jobs:
           import { readFileSync } from "node:fs";
           const [, , version, tarball] = process.argv;
           const file = readFileSync(tarball);
-          const response = await fetch(`https://registry.npmjs.org/dibidb/${version}`, { redirect: "error" });
+          const response = await fetch(`https://registry.npmjs.org/dibidb/${version}`, {
+            redirect: "error",
+            signal: AbortSignal.timeout(30_000),
+          });
           if (response.status === 404) {
             console.log("publish");
           } else if (response.ok) {
