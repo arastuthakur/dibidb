@@ -5,23 +5,22 @@ from __future__ import annotations
 import numpy as np
 
 from dibidb.database import VectorDatabase
-from dibidb.similarity import cosine_similarity_batch
+from dibidb.similarity import normalize, top_indices
+from dibidb.validation import vector_array
 
 
-def evaluate_recall(db: VectorDatabase, queries: np.ndarray, k: int = 10, gt_k: int | None = None) -> dict[str, float]:
+def evaluate_recall(db: VectorDatabase, queries: np.ndarray, k: int = 10, gt_k: int | None = None) -> dict[str, float | str]:
     return evaluate_recall_with_ground_truth(db, queries, k=min(k, gt_k or k))
 
 
-def evaluate_recall_with_ground_truth(db: VectorDatabase, queries: np.ndarray, k: int = 10) -> dict[str, float]:
-    queries = np.asarray(queries, dtype=np.float32)
-    if len(db.store) == 0:
-        return {"recall_at_k": 0.0, "queries": 0.0, "k": float(k)}
-
+def evaluate_recall_with_ground_truth(db: VectorDatabase, queries: np.ndarray, k: int = 10) -> dict[str, float | str]:
+    if type(k) is not int or k <= 0:
+        raise ValueError("k must be a positive integer")
     recalls: list[float] = []
     for query in queries:
-        similarities = cosine_similarity_batch(query, db.store.vectors)
-        top_indices = np.argsort(similarities)[::-1][:k]
-        exact_ids = {db.store.ids[i] for i in top_indices}
+        query = vector_array(query, db.store.dimension)
+        similarities = db.store.vectors @ normalize(query)
+        exact_ids = {db.store.id_at(i) for i in top_indices(similarities, k)}
         ann_ids = {r.id for r in db.search(query, k=k)}
         if exact_ids:
             recalls.append(len(exact_ids & ann_ids) / len(exact_ids))

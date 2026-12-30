@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
 from dibidb.similarity import normalize
+from dibidb.validation import vector_array
 
 
 @dataclass
@@ -21,8 +23,8 @@ class VectorStore:
     """In-memory store for normalized embedding vectors."""
 
     def __init__(self, dimension: int):
-        if dimension <= 0:
-            raise ValueError("dimension must be positive")
+        if type(dimension) is not int or dimension <= 0:
+            raise ValueError("dimension must be a positive integer")
         self.dimension = dimension
         self._ids: list[str] = []
         self._id_to_index: dict[str, int] = {}
@@ -40,7 +42,7 @@ class VectorStore:
     def vectors(self) -> np.ndarray:
         if self._vectors is None:
             return np.empty((0, self.dimension), dtype=np.float32)
-        return self._vectors
+        return self._vectors[:len(self._ids)]
 
     def get(self, vector_id: str) -> VectorRecord | None:
         if vector_id not in self._id_to_index:
@@ -49,26 +51,34 @@ class VectorStore:
         return VectorRecord(
             id=vector_id,
             vector=self.vectors[idx].copy(),
-            metadata=dict(self._metadata.get(vector_id, {})),
+            metadata=self.metadata_for(vector_id),
         )
 
     def upsert(self, vector_id: str, vector: np.ndarray, metadata: dict[str, Any] | None = None) -> None:
-        vector = np.asarray(vector, dtype=np.float32).reshape(-1)
-        if vector.shape[0] != self.dimension:
-            raise ValueError(f"expected dimension {self.dimension}, got {vector.shape[0]}")
+        normalized, copied_metadata = self.prepare(vector_id, vector, metadata)
+        self.upsert_prepared(vector_id, normalized, copied_metadata)
 
-        normalized = normalize(vector)
+    def prepare(
+        self, vector_id: str, vector: np.ndarray, metadata: dict[str, Any] | None
+    ) -> tuple[np.ndarray, dict[str, Any] | None]:
+        if not isinstance(vector_id, str) or not vector_id:
+            raise ValueError("vector ID must be a nonempty string")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("metadata must be an object")
+        return normalize(vector_array(vector, self.dimension)), deepcopy(metadata)
+
+    def upsert_prepared(self, vector_id: str, normalized: np.ndarray, metadata: dict[str, Any] | None) -> None:
         if vector_id in self._id_to_index:
             self._vectors[self._id_to_index[vector_id]] = normalized
         else:
             idx = len(self._ids)
+            self._reserve(idx + 1)
+            self._vectors[idx] = normalized
             self._ids.append(vector_id)
             self._id_to_index[vector_id] = idx
-            row = normalized.reshape(1, -1)
-            self._vectors = row if self._vectors is None else np.vstack([self._vectors, row])
 
         if metadata is not None:
-            self._metadata[vector_id] = dict(metadata)
+            self._metadata[vector_id] = metadata
         elif vector_id not in self._metadata:
             self._metadata[vector_id] = {}
 
@@ -83,24 +93,57 @@ class VectorStore:
         if idx != len(self._ids) - 1:
             self._ids[idx] = last_id
             self._id_to_index[last_id] = idx
-            self._vectors[idx] = self._vectors[-1]
+            self._vectors[idx] = self._vectors[len(self._ids) - 1]
 
         self._ids.pop()
-        if self._vectors is not None:
-            self._vectors = self._vectors[:-1]
-            if not self._ids:
-                self._vectors = None
+        if not self._ids:
+            self._vectors = None
+        elif len(self._ids) <= len(self._vectors) // 4:
+            self._vectors = self.vectors.copy()
         return True
 
     def index_of(self, vector_id: str) -> int | None:
         return self._id_to_index.get(vector_id)
 
+    def id_at(self, index: int) -> str:
+        return self._ids[index]
+
+    def metadata_for(self, vector_id: str) -> dict[str, Any]:
+        return deepcopy(self._metadata.get(vector_id, {}))
+
+    def matching_ids(self, filt: dict[str, Any]) -> list[str]:
+        from dibidb.filters import matches_filter
+
+        return [vector_id for vector_id in self._ids if matches_filter(self._metadata[vector_id], filt)]
+
+    def metadata_snapshot(self) -> dict[str, dict[str, Any]]:
+        return deepcopy(self._metadata)
+
+    def load_rows(self, ids: list[str], vectors: np.ndarray, metadata: dict[str, dict[str, Any]]) -> None:
+        self._ids = list(ids)
+        self._id_to_index = {vector_id: index for index, vector_id in enumerate(ids)}
+        self._vectors = vectors.copy() if len(vectors) else None
+        self._metadata = {vector_id: deepcopy(metadata.get(vector_id, {})) for vector_id in ids}
+
+    def upsert_prepared_batch(self, items: list[tuple[str, np.ndarray, dict[str, Any] | None]]) -> None:
+        new_ids = {vector_id for vector_id, _, _ in items if vector_id not in self._id_to_index}
+        self._reserve(len(self._ids) + len(new_ids))
+        for vector_id, vector, metadata in items:
+            self.upsert_prepared(vector_id, vector, metadata)
+
+    def _reserve(self, capacity: int) -> None:
+        current = len(self._vectors) if self._vectors is not None else 0
+        if capacity > current:
+            buffer = np.empty((max(capacity, 16, current * 2), self.dimension), dtype=np.float32)
+            buffer[:len(self._ids)] = self.vectors
+            self._vectors = buffer
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "dimension": self.dimension,
-            "ids": self._ids,
+            "ids": self.ids,
             "vectors": self.vectors.tolist(),
-            "metadata": self._metadata,
+            "metadata": self.metadata_snapshot(),
         }
 
     @classmethod

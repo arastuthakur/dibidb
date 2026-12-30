@@ -1,0 +1,31 @@
+{
+  "name": "dibidb",
+  "version": "1.0.0",
+  "description": "Node.js and TypeScript client for the DiBiDB vector database REST API",
+  "license": "UNLICENSED",
+  "author": "Arastu Thakur",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts", "LICENSE"],
+  "engines": { "node": ">=22.14.0" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arastuthakur/dibidb.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/arastuthakur/dibidb/tree/main/npm#readme",
+  "bugs": { "url": "https://github.com/arastuthakur/dibidb/issues" },
+  "keywords": ["vector-database", "vector-search", "embeddings", "hnsw", "ivf"],
+  "scripts": { "test": "node --test" },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

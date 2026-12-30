@@ -7,7 +7,16 @@ from typing import Any
 
 import numpy as np
 
-from dibidb.similarity import cosine_distance_batch, normalize
+from dibidb.similarity import normalize, top_indices
+
+
+def _assign_clusters(vectors: np.ndarray, centroids: np.ndarray) -> np.ndarray:
+    assignments = np.empty(len(vectors), dtype=np.intp)
+    # Bound the temporary score matrix even for large collections.
+    for start in range(0, len(vectors), 4096):
+        batch = vectors[start:start + 4096]
+        assignments[start:start + len(batch)] = np.argmax(batch @ centroids.T, axis=1)
+    return assignments
 
 
 def _kmeans(vectors: np.ndarray, k: int, max_iters: int = 20, seed: int = 42) -> np.ndarray:
@@ -18,17 +27,14 @@ def _kmeans(vectors: np.ndarray, k: int, max_iters: int = 20, seed: int = 42) ->
     rng = np.random.default_rng(seed)
     centroids = vectors[rng.choice(n, size=k, replace=False)].copy()
     for _ in range(max_iters):
-        assignments = np.argmin(1.0 - (vectors @ centroids.T), axis=1)
+        assignments = _assign_clusters(vectors, centroids)
         new_centroids = np.zeros_like(centroids)
-        counts = np.zeros(k, dtype=np.int32)
-        for i, cluster in enumerate(assignments):
-            new_centroids[cluster] += vectors[i]
-            counts[cluster] += 1
+        np.add.at(new_centroids, assignments, vectors)
+        counts = np.bincount(assignments, minlength=k)
         for j in range(k):
             if counts[j] == 0:
                 new_centroids[j] = vectors[rng.integers(0, n)]
-            else:
-                new_centroids[j] = normalize(new_centroids[j] / counts[j])
+        new_centroids = normalize(new_centroids)
         if np.allclose(new_centroids, centroids, atol=1e-5):
             break
         centroids = new_centroids
@@ -70,10 +76,12 @@ class IVFIndex:
         if not self.trained:
             self.train(vectors)
         self.inverted_lists = {i: [] for i in range(len(self.centroids))}
-        for idx, vector in enumerate(vectors):
-            self.inverted_lists[self.assign(vector)].append(idx)
+        for idx, cluster in enumerate(_assign_clusters(vectors, self.centroids)):
+            self.inverted_lists[int(cluster)].append(idx)
 
-    def search(self, query: np.ndarray, vectors: np.ndarray, k: int) -> list[tuple[int, float]]:
+    def search(
+        self, query: np.ndarray, vectors: np.ndarray, k: int, *, vectors_normalized: bool = False
+    ) -> list[tuple[int, float]]:
         if not self.trained or len(vectors) == 0:
             return []
         query = normalize(np.asarray(query, dtype=np.float32).reshape(-1))
@@ -84,8 +92,11 @@ class IVFIndex:
             candidate_indices.extend(self.inverted_lists.get(int(cluster), []))
         if not candidate_indices:
             return []
-        similarities = 1.0 - cosine_distance_batch(query, vectors[candidate_indices])
-        return sorted(zip(candidate_indices, similarities), key=lambda x: x[1], reverse=True)[:k]
+        candidates = vectors[candidate_indices]
+        if not vectors_normalized:
+            candidates = normalize(candidates)
+        similarities = candidates @ query
+        return [(candidate_indices[i], float(similarities[i])) for i in top_indices(similarities, k)]
 
     def to_dict(self) -> dict[str, Any]:
         return {

@@ -10,6 +10,19 @@ import numpy as np
 from dibidb.similarity import normalize
 
 
+def _nearest_centroids(vectors: np.ndarray, centroids: np.ndarray) -> np.ndarray:
+    assignments = np.empty(len(vectors), dtype=np.intp)
+    centroid_norms = np.einsum("ij,ij->i", centroids, centroids)
+    # The vector norm is constant across centroids and cannot change the argmin.
+    for start in range(0, len(vectors), 4096):
+        batch = vectors[start:start + 4096]
+        scores = batch @ centroids.T
+        scores *= 2
+        scores -= centroid_norms
+        assignments[start:start + len(batch)] = np.argmax(scores, axis=1)
+    return assignments
+
+
 def _subspace_kmeans(subvectors: np.ndarray, k: int, max_iters: int = 15, seed: int = 42) -> np.ndarray:
     n = len(subvectors)
     if n == 0:
@@ -18,15 +31,13 @@ def _subspace_kmeans(subvectors: np.ndarray, k: int, max_iters: int = 15, seed: 
     rng = np.random.default_rng(seed)
     centroids = subvectors[rng.choice(n, size=k, replace=False)].copy()
     for _ in range(max_iters):
-        distances = np.linalg.norm(subvectors[:, None, :] - centroids[None, :, :], axis=2)
-        assignments = np.argmin(distances, axis=1)
+        assignments = _nearest_centroids(subvectors, centroids)
         new_centroids = np.zeros_like(centroids)
-        counts = np.zeros(k, dtype=np.int32)
-        for i, cluster in enumerate(assignments):
-            new_centroids[cluster] += subvectors[i]
-            counts[cluster] += 1
-        for j in range(k):
-            new_centroids[j] = subvectors[rng.integers(0, n)] if counts[j] == 0 else new_centroids[j] / counts[j]
+        np.add.at(new_centroids, assignments, subvectors)
+        counts = np.bincount(assignments, minlength=k)
+        new_centroids /= np.maximum(counts[:, None], 1)
+        empty = counts == 0
+        new_centroids[empty] = subvectors[rng.integers(0, n, size=int(empty.sum()))]
         if np.allclose(new_centroids, centroids, atol=1e-5):
             break
         centroids = new_centroids
@@ -81,11 +92,7 @@ class PQIndex:
         subvectors = self._split(vectors)
         codes = np.zeros((len(vectors), self.m), dtype=np.uint8)
         for subspace in range(self.m):
-            distances = np.linalg.norm(
-                subvectors[:, subspace, :][:, None, :] - self.codebooks[subspace][None, :, :],
-                axis=2,
-            )
-            codes[:, subspace] = np.argmin(distances, axis=1).astype(np.uint8)
+            codes[:, subspace] = _nearest_centroids(subvectors[:, subspace, :], self.codebooks[subspace])
         return codes
 
     def replace_at(self, idx: int, vector: np.ndarray) -> None:
@@ -96,10 +103,8 @@ class PQIndex:
             return np.array([])
         query = normalize(np.asarray(query, dtype=np.float32).reshape(-1))
         query_sub = query.reshape(self.m, self.sub_dim)
-        distance_table = np.zeros((self.m, self.trained_k), dtype=np.float32)
-        for subspace in range(self.m):
-            diff = self.codebooks[subspace] - query_sub[subspace]
-            distance_table[subspace] = np.sum(diff * diff, axis=1)
+        differences = self.codebooks - query_sub[:, None, :]
+        distance_table = np.einsum("mki,mki->mk", differences, differences)
         distances = np.zeros(len(self.codes), dtype=np.float32)
         for subspace in range(self.m):
             distances += distance_table[subspace, self.codes[:, subspace]]

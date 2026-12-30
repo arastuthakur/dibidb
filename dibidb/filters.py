@@ -1,68 +1,91 @@
-"""Metadata filtering."""
+"""Metadata filter validation and matching."""
 
 from __future__ import annotations
 
+import operator
 from typing import Any
+
+_RANGES = {"$lt": operator.lt, "$lte": operator.le, "$gt": operator.gt, "$gte": operator.ge}
+_FIELD_OPS = {"$eq", "$ne", "$in", "$nin", "$contains", "$exists", *_RANGES}
+
+
+def validate_filter(filt: dict[str, Any], depth: int = 0) -> None:
+    if not isinstance(filt, dict) or depth >= 32:
+        raise ValueError("filters must be objects with fewer than 32 nested levels")
+    for key, condition in filt.items():
+        if not isinstance(key, str):
+            raise ValueError("filter fields must be strings")
+        if key in {"$and", "$or"}:
+            if not isinstance(condition, list):
+                raise ValueError(f"{key} requires an array of filters")
+            for clause in condition:
+                validate_filter(clause, depth + 1)
+        elif key == "$not":
+            validate_filter(condition, depth + 1)
+        elif key.startswith("$"):
+            raise ValueError(f"unsupported filter operator: {key}")
+        elif isinstance(condition, dict):
+            for op, expected in condition.items():
+                if op not in _FIELD_OPS:
+                    raise ValueError(f"unsupported filter operator: {op}")
+                if op in {"$in", "$nin"} and not isinstance(expected, list):
+                    raise ValueError(f"{op} requires an array")
+                if op == "$exists" and not isinstance(expected, bool):
+                    raise ValueError("$exists requires a boolean")
+                if op in _RANGES and type(expected) not in (int, float, str):
+                    raise ValueError(f"{op} requires a number or string")
 
 
 def matches_filter(metadata: dict[str, Any], filt: dict[str, Any] | None) -> bool:
     if not filt:
         return True
-    return _eval_filter(metadata, filt)
-
-
-def _eval_filter(metadata: dict[str, Any], filt: dict[str, Any]) -> bool:
-    if "$and" in filt:
-        return all(_eval_filter(metadata, clause) for clause in filt["$and"])
-    if "$or" in filt:
-        return any(_eval_filter(metadata, clause) for clause in filt["$or"])
-    if "$not" in filt:
-        return not _eval_filter(metadata, filt["$not"])
-
     for key, condition in filt.items():
-        if key.startswith("$"):
-            raise ValueError(f"unsupported top-level operator: {key}")
-        value = metadata.get(key)
-        if isinstance(condition, dict):
-            if not _eval_ops(value, condition):
-                return False
-        elif value != condition:
+        if key == "$and":
+            matched = all(matches_filter(metadata, clause) for clause in condition)
+        elif key == "$or":
+            matched = any(matches_filter(metadata, clause) for clause in condition)
+        elif key == "$not":
+            matched = not matches_filter(metadata, condition)
+        elif isinstance(condition, dict):
+            matched = _matches_field(metadata.get(key), key in metadata, condition)
+        else:
+            matched = metadata.get(key) == condition
+        if not matched:
             return False
     return True
 
 
-def _eval_ops(value: Any, ops: dict[str, Any]) -> bool:
+def _matches_field(value: Any, exists: bool, ops: dict[str, Any]) -> bool:
     for op, expected in ops.items():
+        if op == "$exists" and exists != expected:
+            return False
         if op == "$eq" and value != expected:
             return False
         if op == "$ne" and value == expected:
-            return False
-        if op == "$lt" and (value is None or value >= expected):
-            return False
-        if op == "$lte" and (value is None or value > expected):
-            return False
-        if op == "$gt" and (value is None or value <= expected):
-            return False
-        if op == "$gte" and (value is None or value < expected):
             return False
         if op == "$in" and value not in expected:
             return False
         if op == "$nin" and value in expected:
             return False
-        if op == "$contains" and (not isinstance(value, (list, str)) or expected not in value):
-            return False
-        if op == "$exists":
-            exists = value is not None
-            if exists != expected:
+        if op == "$contains":
+            if isinstance(value, str):
+                if not isinstance(expected, str) or expected not in value:
+                    return False
+            elif not isinstance(value, list) or expected not in value:
                 return False
-        if op not in {"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$in", "$nin", "$contains", "$exists"}:
-            raise ValueError(f"unsupported operator: {op}")
+        if op in _RANGES:
+            comparable = (type(value) in (int, float) and type(expected) in (int, float)) or (
+                isinstance(value, str) and isinstance(expected, str)
+            )
+            if not comparable or not _RANGES[op](value, expected):
+                return False
     return True
 
 
 def filter_ids(ids: list[str], metadata_map: dict[str, dict[str, Any]], filt: dict[str, Any] | None) -> list[str]:
     if not filt:
         return ids
+    validate_filter(filt)
     return [vid for vid in ids if matches_filter(metadata_map.get(vid, {}), filt)]
 
 
