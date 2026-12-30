@@ -15,6 +15,12 @@ GitHub Actions checks the supported Python versions, runs the Node.js tests, aud
 
 4. In the npm package settings, add GitHub owner `arastuthakur`, repository `dibidb`, workflow filename `release.yml`, environment `npm`, and permission to run `npm publish`. Configure this publisher close to the first automated npm release because new configurations can expire before their first successful use. Use OIDC for subsequent publishes. [npm Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
 
+### First release with local tokens
+
+If a Trusted Publisher has yet to be configured, publish the exact artifacts from the tagged run using an authorized registry token. The ignored local `.env` can hold a PyPI upload token under `PYPI` and an npm publish token under `NPM`. Read the file as data and pass the values only to the respective upload processes. Twine uses `TWINE_USERNAME=__token__` and `TWINE_PASSWORD`. npm uses an npm configuration whose registry auth entry references `NODE_AUTH_TOKEN`. [PyPI token documentation](https://docs.pypi.org/publishing/publishing-to-pypi/#using-an-api-token) · [npm token documentation](https://docs.npmjs.com/getting-started/working_with_tokens/)
+
+Once the registry uploads are live, rerun the failed publish jobs. They compare the registry hashes with the artifacts from that run before the workflow creates the GitHub release. Configure Trusted Publishing on both registries for future tagged releases.
+
 ## Cut a release
 
 1. Set the same stable version in `dibidb/__init__.py`, `npm/package.json`, and `npm/package-lock.json`. From `npm/`, `npm version <version> --no-git-tag-version` updates both npm files. Confirm the version with `python scripts/check_versions.py --tag v1.0.0`, substituting the intended tag.

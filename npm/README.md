@@ -1,37 +1,47 @@
 # DiBiDB for Node.js
 
-A dependency-free Node.js client for the [DiBiDB vector database](https://github.com/arastuthakur/dibidb). It includes TypeScript declarations and supports ESM and CommonJS on Node.js 22.14 or newer. Start a DiBiDB Python server before using the client.
+Query a running [DiBiDB vector database](https://github.com/arastuthakur/dibidb) from JavaScript or TypeScript. The client has no runtime dependencies, ships type declarations, and supports ESM and CommonJS on Node.js 22.14 or newer.
+
+## Find your first neighbor
+
+Start a local server with the Python package.
+
+```bash
+python -m pip install dibidb
+dibidb
+```
+
+Install the client in your Node.js project.
 
 ```bash
 npm install dibidb
 ```
 
+Save the example as `demo.mjs` and run it with `node demo.mjs`.
+
 ```javascript
-import { DiBiDBClient, DiBiDBError } from "dibidb";
+import { DiBiDBClient } from "dibidb";
 
 const db = new DiBiDBClient({
   baseUrl: "http://127.0.0.1:8000",
   apiKey: process.env.DIBIDB_API_KEY,
-  timeoutMs: 30_000,
 });
 
 await db.createCollection({ name: "docs", dimension: 3, index_type: "hnsw" });
-await db.upsert("docs", { id: "intro", vector: [1, 0, 0], metadata: { year: 2026 } });
+await db.upsertBatch("docs", [
+  { id: "intro", vector: [1, 0, 0], metadata: { year: 2026 } },
+  { id: "archive", vector: [0, 1, 0], metadata: { year: 2022 } },
+]);
 
-try {
-  const { results } = await db.search("docs", {
-    vector: [1, 0, 0],
-    k: 1,
-    filter: { year: { $gte: 2025 } },
-  });
-  console.log(results);
-} catch (error) {
-  if (error instanceof DiBiDBError) console.error(error.status, error.detail);
-  else throw error;
-}
+const { results } = await db.search("docs", {
+  vector: [1, 0, 0],
+  k: 1,
+  filter: { year: { $gte: 2025 } },
+});
+console.log(results[0].id); // intro
 ```
 
-`DiBiDBError` exposes HTTP status and server error details. Connection failures and timeouts propagate as fetch errors. When using an API key with a remote server, use an HTTPS base URL.
+## Client methods
 
 | Operations | Methods |
 | --- | --- |
@@ -39,6 +49,8 @@ try {
 | Collections | `listCollections()`, `createCollection()`, `getCollection()`, `deleteCollection()`, `reindex()` |
 | Vectors | `upsert()`, `upsertBatch()`, `listVectors()`, `getVector()`, `deleteVector()` |
 | Search | `search()`, `evaluateRecall()` |
-| Persistence | `saveCollection()`, `loadCollection()` |
+| Snapshots | `saveCollection()`, `loadCollection()` |
+
+`DiBiDBError` exposes the server's HTTP status and error details. Connection failures and timeouts propagate as fetch errors. Set `timeoutMs` to override the 30-second timeout, and use HTTPS when sending an API key to a remote server.
 
 Copyright Arastu Thakur. All rights reserved.

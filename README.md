@@ -1,85 +1,111 @@
 # DiBiDB
 
-DiBiDB is a Python and NumPy vector database by Arastu Thakur. It stores embeddings and JSON metadata, searches by cosine similarity, and can save collections to disk. It runs in-process with Python or as a FastAPI server with a typed Node.js client.
+[![CI](https://github.com/arastuthakur/dibidb/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/arastuthakur/dibidb/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/dibidb?label=PyPI)](https://pypi.org/project/dibidb/)
+[![npm](https://img.shields.io/npm/v/dibidb?label=npm)](https://www.npmjs.com/package/dibidb)
 
-## Python
+DiBiDB is a vector database built in Python and NumPy. It runs inside a Python process or behind a REST API with a typed Node.js client. Store embeddings with JSON metadata, find similar records, and switch between exact and approximate indexes on the same collection.
 
-After publication, install the package on Python 3.10 or later:
+[Python quickstart](#query-from-python) · [Node.js quickstart](#query-from-nodejs) · [Indexes](#pick-an-index) · [Benchmarks](#benchmarks)
+
+## Query from Python
+
+Install with Python 3.10 or newer.
 
 ```bash
 python -m pip install dibidb
 ```
 
-```python
-from dibidb import IndexConfig, IndexType, VectorDatabase
+Search for the nearest document among records tagged with `topic: databases`.
 
-db = VectorDatabase("docs", 3, IndexConfig(index_type=IndexType.HNSW), persistence_path="./data")
-db.insert("intro", [1, 0, 0], {"topic": "databases", "year": 2026})
-results = db.search([1, 0, 0], k=1, filter={"year": {"$gte": 2025}})
-print(results[0].id, results[0].score)
+```python
+from dibidb import VectorDatabase
+
+db = VectorDatabase("docs", dimension=3, persistence_path="./data")
+db.insert_batch([
+    {"id": "vector-search", "vector": [1, 0, 0], "metadata": {"topic": "databases"}},
+    {"id": "index-tuning", "vector": [0.9, 0.1, 0], "metadata": {"topic": "databases"}},
+    {"id": "cooking", "vector": [0, 0, 1], "metadata": {"topic": "food"}},
+])
+
+matches = db.search([1, 0, 0], k=2, filter={"topic": "databases"})
+print([(match.id, round(match.score, 3)) for match in matches])
+# [('vector-search', 1.0), ('index-tuning', 0.994)]
+
 db.save()
+restored = VectorDatabase.load("docs", "./data")
 ```
 
-Call `VectorDatabase.load("docs", "./data")` to restore that collection. Pass `auto_persist=True` to `IndexConfig` to snapshot each successful mutation. Keep a backup of the data directory and serialize writes when using the same Python database from multiple threads.
+## Query from Node.js
 
-## REST server
+Start the REST server from the Python package.
 
 ```bash
 dibidb --data-dir ./data
 ```
 
-The CLI listens on `127.0.0.1:8000` by default. Open [Swagger UI](http://127.0.0.1:8000/docs), [ReDoc](http://127.0.0.1:8000/redoc), or [the OpenAPI schema](http://127.0.0.1:8000/openapi.json).
+Open [Swagger UI](http://127.0.0.1:8000/docs) to try the API in your browser. The server also provides [ReDoc](http://127.0.0.1:8000/redoc) and a machine-readable [OpenAPI schema](http://127.0.0.1:8000/openapi.json).
 
-```bash
-curl --json '{"name":"docs","dimension":3,"auto_persist":true}' http://127.0.0.1:8000/collections
-curl --json '{"id":"intro","vector":[1,0,0],"metadata":{"year":2026}}' http://127.0.0.1:8000/collections/docs/vectors
-curl --json '{"vector":[1,0,0],"k":1,"filter":{"year":{"$gte":2025}}}' http://127.0.0.1:8000/collections/docs/search
-```
-
-The endpoints cover collection creation, listing, stats, deletion, reindexing, save and load, vector upserts, batch upserts, paginated reads, vector deletion, filtered search, and recall evaluation.
-
-### Access and storage
-
-- Set `DIBIDB_API_KEY` to a randomly generated token of at least 32 printable ASCII characters without spaces. The collection routes then require an `Authorization: Bearer <token>` header. The health endpoint and API documentation are public. The CLI requires a token for a non-loopback bind.
-- Set a token whenever the server is reachable through a proxy. Terminate TLS and apply request rate limits at that proxy. One token grants read and write access to every collection. Run a single server process per data directory.
-- Set `VECTOR_DB_DATA` or pass `--data-dir` to choose a directory writable only by the server operator. Vectors are stored in memory and persisted as atomic snapshots. The loader can also read legacy JSON and NumPy files. Back up the whole directory before upgrading and keep it out of version control.
-- The API caps request bodies at 8 MiB, vector dimension at 16,384, batch size and search results at 1,000, and recall requests at 128 queries. Collection names accept ASCII letters, digits, underscores, hyphens, and dots, with a letter, digit, or underscore first. Names must be unique regardless of capitalization.
-- See the [security policy](SECURITY.md) for deployment scope and vulnerability reporting.
-
-## npm client
-
-After publication, install the client on Node.js 22.14 or later:
+In a Node.js 22.14+ project, install the client.
 
 ```bash
 npm install dibidb
 ```
 
+Save this example as `demo.mjs` and run it with `node demo.mjs`.
+
 ```javascript
 import { DiBiDBClient } from "dibidb";
 
-const db = new DiBiDBClient({
-  baseUrl: "http://127.0.0.1:8000",
-  apiKey: process.env.DIBIDB_API_KEY,
-});
+const db = new DiBiDBClient({ apiKey: process.env.DIBIDB_API_KEY });
+await db.createCollection({ name: "notes", dimension: 3, index_type: "hnsw" });
+await db.upsert("notes", { id: "first", vector: [1, 0, 0], metadata: { pinned: true } });
 
-const { results } = await db.search("docs", { vector: [1, 0, 0], k: 1 });
-console.log(results);
+const { results } = await db.search("notes", {
+  vector: [1, 0, 0],
+  k: 1,
+  filter: { pinned: true },
+});
+console.log(results.map(({ id, score }) => ({ id, score })));
 ```
 
-The npm package connects to a running DiBiDB REST server. Its [client documentation](npm/README.md) lists the available methods.
+The REST API supports collection and vector management, batch upserts, metadata filters, pagination, reindexing, snapshots, and recall evaluation. See all methods in the [npm client documentation](https://github.com/arastuthakur/dibidb/tree/main/npm#readme).
 
-## Search and indexing
+## Pick an index
 
-| Index | When to use it |
+| Index | Use it for |
 | --- | --- |
-| `flat` | Exact cosine search and a baseline for recall checks |
-| `hnsw` | Approximate similarity search using a neighborhood graph |
-| `ivf` | Approximate search that probes a configurable number of clusters |
-| `ivf_pq` | IVF with product-quantized candidate reranking. The vector dimension must be divisible by `pq_m`. |
+| `flat` | Exact cosine similarity and a ground-truth baseline |
+| `hnsw` | Low-latency approximate search through a neighborhood graph |
+| `ivf` | Searching a configurable number of clusters |
+| `ivf_pq` | Reranking IVF candidates with product-quantized codes. The vector dimension must be divisible by `pq_m`. |
 
-Filters support equality, ranges, membership, contains, field existence, and nested `$and`, `$or`, and `$not` clauses. Use `pre` to search the filtered subset exactly or `post` to filter index results and fill gaps from an exact search. The default `auto` mode selects a strategy based on filter selectivity.
+Use `reindex` to try a different index on existing vectors. Metadata filters support comparisons, membership, field existence, and nested `$and`, `$or`, and `$not`. Choose `pre` for exact search over the filtered subset, `post` to filter index results and fill gaps with exact matches, or `auto` to select by filter selectivity.
 
-## Development
+## Benchmarks
+
+Local Windows measurements on seeded, in-memory workloads with one OpenBLAS thread. Search times are medians.
+
+| Workload | Original | v1.0.0 |
+| --- | ---: | ---: |
+| 12,000 single inserts, 64 dimensions | 7.20 s | **0.22 s** |
+| Exact search over 40,000 vectors, 128 dimensions | 94.50 ms | **1.38 ms** |
+| HNSW search over 1,200 vectors, 64 dimensions | 8.78 ms | **1.25 ms** |
+
+Recall@10 held steady across all four indexes in this benchmark. Reproduce the measurements from a development install with `python -m scripts.benchmark`.
+
+## Server configuration
+
+| Environment variable | Purpose |
+| --- | --- |
+| `VECTOR_DB_DATA` | Snapshot directory. Defaults to `./data`. Use `--data-dir` to override it. |
+| `DIBIDB_API_KEY` | Bearer token for collection routes. Use at least 32 printable ASCII characters without spaces. Required by the CLI for a non-loopback bind. |
+
+The CLI listens on `127.0.0.1:8000` by default. Use one server process per data directory. Snapshots are written atomically and the loader reads legacy JSON/NumPy collections. Enable `auto_persist` to save successful mutations automatically. Protect remote deployments with HTTPS and refer to the [security policy](https://github.com/arastuthakur/dibidb/blob/main/SECURITY.md) for access and storage details.
+
+The API accepts request bodies up to 8 MiB, vectors up to 16,384 dimensions, batches and search results up to 1,000 entries, and recall requests up to 128 queries. Collection names accept ASCII letters, digits, underscores, hyphens, and dots, start with a letter, digit, or underscore, and are unique regardless of capitalization.
+
+## Develop
 
 ```bash
 python -m pip install -e '.[dev]'
@@ -89,10 +115,8 @@ npm --prefix npm ci --ignore-scripts
 npm --prefix npm test
 ```
 
-Run `python -m scripts.benchmark` from the repo root with the development install to measure indexing time, search latency, and recall on seeded in-memory workloads. Use batch inserts for indexing and especially when auto-persist is enabled.
-
-Follow the [release runbook](RELEASING.md) to build, verify, and publish both distributions.
+The [release runbook](https://github.com/arastuthakur/dibidb/blob/main/RELEASING.md) covers building and publishing to PyPI and npm.
 
 ## License
 
-Copyright Arastu Thakur. All rights reserved. See [LICENSE](LICENSE).
+Copyright Arastu Thakur. All rights reserved. See [LICENSE](https://github.com/arastuthakur/dibidb/blob/main/LICENSE).
