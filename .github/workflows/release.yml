@@ -106,7 +106,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          tarball="dist/dibidb-${version}.tgz"
+          tarball="./dist/dibidb-${version}.tgz"
           result="$(node --input-type=module - "$version" "$tarball" <<'NODE'
           import { createHash } from "node:crypto";
           import { readFileSync } from "node:fs";
