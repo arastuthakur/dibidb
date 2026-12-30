@@ -94,12 +94,12 @@ jobs:
           mkdir -p dist/npm
           npm pack --pack-destination dist/npm ./npm
       - run: python scripts/smoke_packages.py dist/python/*.whl dist/npm/*.tgz
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-distributions
           path: dist/python/
           if-no-files-found: error
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-distribution
           path: dist/npm/
