@@ -8,14 +8,9 @@ import numpy as np
 def normalize(vectors: np.ndarray) -> np.ndarray:
     """L2-normalize vectors along the last axis."""
     vectors = np.asarray(vectors, dtype=np.float32)
-    if vectors.ndim == 1:
-        norm = np.linalg.norm(vectors)
-        if norm == 0:
-            return vectors
-        return vectors / norm
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    norms = np.where(norms == 0, 1.0, norms)
-    return vectors / norms
+    # Compute the norm in float64 so squaring float32 values stays in range.
+    norms = np.linalg.norm(vectors.astype(np.float64), axis=-1, keepdims=True)
+    return (vectors / np.where(norms == 0, 1.0, norms)).astype(np.float32)
 
 
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
@@ -36,3 +31,17 @@ def cosine_distance(a: np.ndarray, b: np.ndarray) -> float:
 def cosine_distance_batch(query: np.ndarray, vectors: np.ndarray) -> np.ndarray:
     """Cosine distance between one query and many vectors."""
     return 1.0 - cosine_similarity_batch(query, vectors)
+
+
+def top_indices(scores: np.ndarray, k: int) -> np.ndarray:
+    """Return the k highest-score indices, preferring later indices for ties."""
+    size = len(scores)
+    if k <= 0:
+        return np.empty(0, dtype=np.intp)
+    if k >= size:
+        return np.argsort(scores, kind="stable")[::-1]
+    cutoff = np.partition(scores, size - k)[size - k]
+    better = np.flatnonzero(scores > cutoff)
+    tied = np.flatnonzero(scores == cutoff)[-(k - len(better)):]
+    order = np.argsort(scores[better], kind="stable")[::-1]
+    return np.concatenate((better[order], tied[::-1]))

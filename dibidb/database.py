@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, Literal
+from pathlib import Path
+from typing import Any, Iterator, Literal
 
 import numpy as np
 
-from dibidb.filters import estimate_selectivity, filter_ids
+from dibidb.filters import validate_filter
 from dibidb.hnsw import HNSWIndex
 from dibidb.ivf import IVFIndex
 from dibidb.persistence import PersistenceManager
 from dibidb.pq import PQIndex
-from dibidb.similarity import cosine_similarity_batch
+from dibidb.similarity import normalize, top_indices
 from dibidb.storage import VectorStore
+from dibidb.validation import validate_collection_name, vector_array
 
 
 class IndexType(str, Enum):
@@ -47,13 +51,24 @@ class IndexConfig:
     auto_persist: bool = False
     filter_selectivity_threshold: float = 0.3
 
+    def __post_init__(self) -> None:
+        self.index_type = IndexType(self.index_type)
+        for field_name in ("hnsw_m", "hnsw_ef_construction", "hnsw_ef_search", "ivf_nlist", "ivf_nprobe", "pq_m"):
+            value = getattr(self, field_name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{field_name} must be a positive integer")
+        if type(self.pq_nbits) is not int or not 1 <= self.pq_nbits <= 8:
+            raise ValueError("pq_nbits must be between 1 and 8")
+        if not 0 <= self.filter_selectivity_threshold <= 1:
+            raise ValueError("filter_selectivity_threshold must be between 0 and 1")
+
 
 class VectorDatabase:
     """Vector database with flat, HNSW, IVF, and IVF_PQ search."""
 
-    def __init__(self, name: str, dimension: int, config: IndexConfig | None = None, persistence_path: str | None = None):
-        self.name = name
-        self.config = config or IndexConfig()
+    def __init__(self, name: str, dimension: int, config: IndexConfig | None = None, persistence_path: str | Path | None = None):
+        self.name = validate_collection_name(name)
+        self.config = replace(config) if config is not None else IndexConfig()
         self.store = VectorStore(dimension)
         self.hnsw: HNSWIndex | None = None
         self.ivf: IVFIndex | None = None
@@ -72,12 +87,18 @@ class VectorDatabase:
                 raise ValueError(f"dimension {dim} must be divisible by pq_m={self.config.pq_m}")
             self.pq = PQIndex(dim, self.config.pq_m, self.config.pq_nbits)
 
-    def _metadata_map(self) -> dict[str, dict[str, Any]]:
-        return {vid: dict(self.store.get(vid).metadata) for vid in self.store.ids}
-
-    def _maybe_persist(self) -> None:
-        if self.config.auto_persist and self._persistence is not None:
+    @contextmanager
+    def _persist_mutation(self) -> Iterator[None]:
+        if not self.config.auto_persist or self._persistence is None:
+            yield
+            return
+        previous = deepcopy((self.store, self.hnsw, self.ivf, self.pq))
+        try:
+            yield
             self.save()
+        except Exception:
+            self.store, self.hnsw, self.ivf, self.pq = previous
+            raise
 
     def _retrain_indexes(self) -> None:
         vectors = self.store.vectors
@@ -113,10 +134,15 @@ class VectorDatabase:
             self.pq.codes = self.pq.encode(self.store.vectors)
 
     def insert(self, vector_id: str, vector: list[float] | np.ndarray, metadata: dict[str, Any] | None = None) -> None:
+        vector, metadata = self.store.prepare(vector_id, vector, metadata)
+        with self._persist_mutation():
+            self._insert_prepared(vector_id, vector, metadata)
+
+    def _insert_prepared(self, vector_id: str, vector: np.ndarray, metadata: dict[str, Any] | None) -> None:
         is_new = self.store.index_of(vector_id) is None
         if not is_new and self.hnsw is not None:
             self.hnsw.remove(vector_id)
-        self.store.upsert(vector_id, np.asarray(vector, dtype=np.float32), metadata)
+        self.store.upsert_prepared(vector_id, vector, metadata)
         idx = self.store.index_of(vector_id)
         assert idx is not None
         vec = self.store.vectors[idx]
@@ -139,21 +165,32 @@ class VectorDatabase:
                     self.pq.codes = np.vstack([self.pq.codes, new_code]) if len(self.pq.codes) else new_code
                 else:
                     self.pq.replace_at(idx, vec)
-        self._maybe_persist()
 
     def insert_batch(self, items: list[dict[str, Any]], retrain: bool = True) -> int:
         if self.config.index_type in (IndexType.IVF, IndexType.IVF_PQ) and not retrain:
             raise ValueError("retrain=False is not supported for IVF or IVF_PQ indexes")
-        for item in items:
-            self.store.upsert(item["id"], np.asarray(item["vector"], dtype=np.float32), item.get("metadata", {}))
-        if retrain and self.config.index_type != IndexType.FLAT:
-            self._retrain_indexes()
-        self._maybe_persist()
+        prepared = [(item["id"], *self.store.prepare(item["id"], item["vector"], item.get("metadata", {})))
+                    for item in items]
+        if not prepared:
+            return 0
+        with self._persist_mutation():
+            if self.hnsw is not None and not retrain:
+                for vector_id, vector, metadata in prepared:
+                    self._insert_prepared(vector_id, vector, metadata)
+            else:
+                self.store.upsert_prepared_batch(prepared)
+                if self.config.index_type != IndexType.FLAT:
+                    self._retrain_indexes()
         return len(items)
 
     def delete(self, vector_id: str) -> bool:
         if self.store.index_of(vector_id) is None:
             return False
+        with self._persist_mutation():
+            self._delete_existing(vector_id)
+        return True
+
+    def _delete_existing(self, vector_id: str) -> None:
         if self.hnsw is not None:
             self.hnsw.remove(vector_id)
         deleted = self.store.delete(vector_id)
@@ -164,9 +201,6 @@ class VectorDatabase:
             self.ivf = None
             self.pq = None
             self._init_indexes()
-        if deleted:
-            self._maybe_persist()
-        return deleted
 
     def get(self, vector_id: str) -> SearchResult | None:
         record = self.store.get(vector_id)
@@ -178,7 +212,7 @@ class VectorDatabase:
         limit = max(1, min(limit, 1000))
         offset = max(0, offset)
         return [
-            SearchResult(vid, 1.0, dict(self.store.get(vid).metadata))
+            SearchResult(vid, 1.0, self.store.metadata_for(vid))
             for vid in self.store.ids[offset : offset + limit]
         ]
 
@@ -190,15 +224,20 @@ class VectorDatabase:
         filter: dict[str, Any] | None = None,
         filter_strategy: FilterStrategy = "auto",
     ) -> list[SearchResult]:
-        query = np.asarray(query, dtype=np.float32)
+        query = vector_array(query, self.store.dimension)
+        if type(k) is not int or k <= 0 or (ef is not None and (type(ef) is not int or ef <= 0)):
+            raise ValueError("k and ef must be positive integers")
+        if filter_strategy not in ("auto", "pre", "post"):
+            raise ValueError("filter_strategy must be auto, pre, or post")
+        if filter is not None:
+            validate_filter(filter)
         if len(self.store) == 0:
             return []
-        metadata_map = self._metadata_map()
-        allowed_ids = filter_ids(self.store.ids, metadata_map, filter)
-        if filter and not allowed_ids:
-            return []
         if filter:
-            selectivity = estimate_selectivity(self.store.ids, metadata_map, filter)
+            allowed_ids = self.store.matching_ids(filter)
+            if not allowed_ids:
+                return []
+            selectivity = len(allowed_ids) / len(self.store)
             use_pre = filter_strategy == "pre" or (
                 filter_strategy == "auto" and selectivity <= self.config.filter_selectivity_threshold
             )
@@ -212,10 +251,10 @@ class VectorDatabase:
         indices = [i for i in indices if i is not None]
         if not indices:
             return []
-        similarities = cosine_similarity_batch(query, self.store.vectors[indices])
-        top_local = np.argsort(similarities)[::-1][: min(k, len(indices))]
+        similarities = self.store.vectors[indices] @ normalize(query)
+        top_local = top_indices(similarities, k)
         return [
-            SearchResult(allowed_ids[local_i], float(similarities[local_i]), dict(self.store.get(allowed_ids[local_i]).metadata))
+            SearchResult(allowed_ids[local_i], float(similarities[local_i]), self.store.metadata_for(allowed_ids[local_i]))
             for local_i in top_local
         ]
 
@@ -237,30 +276,30 @@ class VectorDatabase:
         if self.config.index_type == IndexType.IVF and self.ivf is not None:
             if not self.ivf.trained:
                 return self._search_flat(query, k)
-            return [self._result_from_index(idx, score) for idx, score in self.ivf.search(query, self.store.vectors, k)]
+            ranked = self.ivf.search(query, self.store.vectors, k, vectors_normalized=True)
+            return [self._result_from_index(idx, score) for idx, score in ranked]
         if self.config.index_type == IndexType.IVF_PQ:
             return self._search_ivf_pq(query, k, ef=ef)
         return self._search_flat(query, k)
 
     def _result_from_index(self, idx: int, score: float) -> SearchResult:
-        vid = self.store.ids[idx]
-        return SearchResult(vid, float(score), dict(self.store.get(vid).metadata))
+        vid = self.store.id_at(idx)
+        return SearchResult(vid, float(score), self.store.metadata_for(vid))
 
     def _results_from_ids(self, results: list[tuple[str, float]]) -> list[SearchResult]:
         out: list[SearchResult] = []
         for node_id, score in results:
-            record = self.store.get(node_id)
-            out.append(SearchResult(node_id, float(score), dict(record.metadata) if record else {}))
+            out.append(SearchResult(node_id, float(score), self.store.metadata_for(node_id)))
         return out
 
     def _search_flat(self, query: np.ndarray, k: int) -> list[SearchResult]:
-        similarities = cosine_similarity_batch(query, self.store.vectors)
-        return [self._result_from_index(int(i), float(similarities[i])) for i in np.argsort(similarities)[::-1][:k]]
+        similarities = self.store.vectors @ normalize(query)
+        return [self._result_from_index(int(i), float(similarities[i])) for i in top_indices(similarities, k)]
 
     def _search_ivf_pq(self, query: np.ndarray, k: int, ef: int | None = None) -> list[SearchResult]:
         if self.ivf is not None and self.ivf.trained:
             candidate_k = min(max(k * 10, ef or self.config.hnsw_ef_search), len(self.store))
-            ivf_ranked = self.ivf.search(query, self.store.vectors, candidate_k)
+            ivf_ranked = self.ivf.search(query, self.store.vectors, candidate_k, vectors_normalized=True)
             if self.pq is not None and self.pq.trained:
                 pq_distances = self.pq.asymmetric_distance(query)
                 max_dist = float(pq_distances.max()) if len(pq_distances) else 1.0
@@ -279,15 +318,18 @@ class VectorDatabase:
 
     def reindex(self, new_config: IndexConfig | None = None) -> dict[str, Any]:
         old_type = self.config.index_type
-        if new_config is not None:
-            self.config = new_config
-        self.hnsw = None
-        self.ivf = None
-        self.pq = None
-        self._init_indexes()
-        if len(self.store) > 0 and self.config.index_type != IndexType.FLAT:
-            self._retrain_indexes()
-        self._maybe_persist()
+        previous = self.config, self.hnsw, self.ivf, self.pq
+        try:
+            self.config = replace(new_config) if new_config is not None else replace(self.config)
+            self.hnsw = self.ivf = self.pq = None
+            self._init_indexes()
+            if len(self.store) > 0 and self.config.index_type != IndexType.FLAT:
+                self._retrain_indexes()
+            if self._persistence is not None and (previous[0].auto_persist or self.config.auto_persist):
+                self.save()
+        except Exception:
+            self.config, self.hnsw, self.ivf, self.pq = previous
+            raise
         return {"name": self.name, "from_index": old_type.value, "to_index": self.config.index_type.value, "count": len(self.store)}
 
     def save(self) -> str:
@@ -296,7 +338,7 @@ class VectorDatabase:
         return str(self._persistence.save_collection(self.name, self.to_state()))
 
     @classmethod
-    def load(cls, name: str, persistence_path: str) -> VectorDatabase:
+    def load(cls, name: str, persistence_path: str | Path) -> VectorDatabase:
         manager = PersistenceManager(persistence_path)
         state = manager.load_collection(name)
         raw_config = state.get("index_config", {})
@@ -314,9 +356,12 @@ class VectorDatabase:
         )
         db = cls(name, state["store"].dimension, config, persistence_path)
         db.store = state["store"]
-        db.hnsw = state.get("hnsw")
-        db.ivf = state.get("ivf")
-        db.pq = state.get("pq")
+        if len(db.store) and db.hnsw is not None and "hnsw" not in state:
+            db._retrain_indexes()
+        else:
+            db.hnsw = state.get("hnsw", db.hnsw)
+            db.ivf = state.get("ivf", db.ivf)
+            db.pq = state.get("pq", db.pq)
         return db
 
     def to_state(self) -> dict[str, Any]:

@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from dibidb.similarity import cosine_distance, normalize
+from dibidb.similarity import normalize
 
 
 @dataclass
@@ -60,7 +60,7 @@ class HNSWIndex:
         for entry_id in entry_ids:
             if entry_id not in self.nodes:
                 continue
-            dist = cosine_distance(query, self.nodes[entry_id].vector)
+            dist = 1.0 - float(np.dot(query, self.nodes[entry_id].vector))
             heapq.heappush(candidates, (dist, entry_id))
             heapq.heappush(results, (-dist, entry_id))
             visited.add(entry_id)
@@ -75,7 +75,7 @@ class HNSWIndex:
                 if neighbor_id in visited:
                     continue
                 visited.add(neighbor_id)
-                dist = cosine_distance(query, self.nodes[neighbor_id].vector)
+                dist = 1.0 - float(np.dot(query, self.nodes[neighbor_id].vector))
                 worst_dist = -results[0][0] if results else float("inf")
                 if len(results) < ef or dist < worst_dist:
                     heapq.heappush(candidates, (dist, neighbor_id))
@@ -122,7 +122,10 @@ class HNSWIndex:
                     neighbor.neighbors[lc].append(vector_id)
                 max_n = self._max_neighbors(lc)
                 if len(neighbor.neighbors[lc]) > max_n:
-                    ranked = [(cosine_distance(neighbor.vector, self.nodes[n].vector), n) for n in neighbor.neighbors[lc]]
+                    ranked = [
+                        (1.0 - float(np.dot(neighbor.vector, self.nodes[n].vector)), n)
+                        for n in neighbor.neighbors[lc]
+                    ]
                     neighbor.neighbors[lc] = self._select_neighbors(ranked, max_n)
             if neighbors:
                 entry = neighbors[0]
